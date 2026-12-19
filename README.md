@@ -66,21 +66,31 @@ More rows mean K and V are read from memory less often, but a shader can use at 
 the jump there. This depends on the Mesa version, so a driver update may move the limit. For head sizes up to 64 the shader
 works differently, and 4 rows were the best choice in most cases.
 
-**Small models** (Q4_K_M, unpatched → patched; measured in November 2026 with the first version and an older software
-setup, not repeated, so don't compare them with the table above):
+### Small models
 
-| Model, context | pp512 | tg128 |
-|---|---|---|
-| Qwen3-0.6B, 0 | 1136 → **1343** | 101 → 100 |
-| Qwen3-0.6B, 4096 | 313 → **425** | 41 → 41 |
-| Qwen3-1.7B, 0 | 441 → **547** | 39 → 38 |
-| Qwen3-1.7B, 4096 | 224 → **293** | 25 → 25 |
-| gemma-3-1b, 0 | 820 → **1018** | 45 → 45 |
-| gemma-3-1b, 4096 | 723 → **885** | 43 → 43 |
+Same setup, Q4_K_M, mean of three interleaved rounds. pp512 in t/s:
 
-Single op, also from November (`test-backend-ops perf`, MUL_MAT m=4096 n=512 k=14336, TFLOPS): q4_0 1.43 → 1.93, q4_K 1.39 → 1.88,
-q6_K 1.26 → 1.65. Correctness (current patches): `test-backend-ops` FLASH_ATTN_EXT 5693/5693,
-MUL_MAT 2604/2604.
+| Model (head size) | Context | unpatched | first version | **current patches** | tg64 unpatched → current |
+|---|---:|---:|---:|---:|---:|
+| Qwen3-0.6B (128) | 0 | 1137 | 1332 (+17 %) | **1330 (+17 %)** | 101 → 101 |
+| | 4096 | 322 | 418 (+30 %) | **425 (+32 %)** | 41 → 41 |
+| | 16384 | 100 | 120 (+20 %) | **121 (+21 %)** | 15 → 15 |
+| Qwen3-1.7B (128) | 0 | 440 | 545 (+24 %) | **544 (+24 %)** | 39 → 39 |
+| | 4096 | 223 | 291 (+31 %) | **291 (+31 %)** | 25 → 25 |
+| | 16384 | 92 | 120 (+32 %) | **120 (+32 %)** | 12 → 12 |
+| gemma-3-1b (256) | 0 | 836 | 1014 (+21 %) | **1011 (+21 %)** | 45 → 45 |
+| | 4096 | 725 | 886 (+22 %) | **867 (+20 %)** | 43 → 43 |
+| | 16384 | 567 | 671 (+18 %) | **684 (+21 %)** | 41 → 41 |
+
+On gemma-3-1b, 32 rows are about 2 % slower than 8 rows at 4096 and 2 % faster at 16384.
+
+### Matmul op and correctness
+
+`test-backend-ops perf`, MUL_MAT m=4096 n=512 k=14336, TFLOPS, unpatched → patched: q4_0 1.43 → 1.97, q4_K 1.39 → 1.86,
+q6_K 1.26 → 1.65, f16 1.24 → 1.54. A few very small formats do not gain: iq2_s is about 1 % slower, iq2_xs, iq1_s and iq1_m
+about 4–5 % slower.
+
+Correctness: `test-backend-ops` FLASH_ATTN_EXT 5693/5693, MUL_MAT 2604/2604.
 
 Token generation is memory-bandwidth bound on this APU (~45 GB/s), so the patches don't speed it up.
 

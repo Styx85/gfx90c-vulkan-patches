@@ -1,8 +1,8 @@
 # AGENTS.md – guide for AI coding agents (and humans)
 
 Four small **llama.cpp `ggml-vulkan` patches** that speed up prompt processing on **AMD GCN APUs** (Vega iGPU,
-**gfx90c** – Renoir/Cezanne/Lucienne, Ryzen 4000/5000G; likely also Raven/Picasso) with **Mesa RADV**: +24 % to +33 %
-pp512 on Gemma 4 12B and Qwen3.5 9B up to 16k context, token generation unchanged. Benchmarks and usage in `README.md`.
+**gfx90c** – Renoir/Cezanne/Lucienne, Ryzen 4000/5000G; likely also Raven/Picasso) with **Mesa RADV**: +17 % to +33 %
+pp512 on five tested models up to 16k context, token generation unchanged. Benchmarks and usage in `README.md`.
 
 Keywords: llama.cpp, ggml, ggml-vulkan, Vulkan, RADV, Mesa, AMD GCN, Vega iGPU, gfx90c, APU, UMA, Ryzen 5600G,
 flash attention, matmul tile, prompt processing, llama-bench, test-backend-ops.

@@ -1,7 +1,8 @@
 # llama.cpp Vulkan patches for GCN APUs (gfx90c / Vega iGPU)
 
 Four small patches for `ggml-vulkan` that speed up prompt processing on AMD GCN APUs
-(tested: Ryzen 5 5600G, Vega 7 iGPU, gfx90c, Mesa RADV). Token generation speed stays the same.
+(tested: Ryzen 5 5600G, Vega 7 iGPU, gfx90c, Mesa RADV). Token generation speed stays the same; for that, see
+[speculative decoding](#speculative-decoding-faster-token-generation-no-patch-needed), which made it 1.3 to 2 times as fast here.
 
 They only take effect on **AMD GCN + UMA (integrated GPU)** with an open-source driver (tested with RADV only). On any
 other GPU the code path is unchanged.
@@ -93,6 +94,42 @@ about 4–5 % slower.
 Correctness: `test-backend-ops` FLASH_ATTN_EXT 5693/5693, MUL_MAT 2604/2604.
 
 Token generation is memory-bandwidth bound on this APU (~45 GB/s), so the patches don't speed it up.
+
+## Speculative decoding (faster token generation, no patch needed)
+
+The patches speed up the prompt only. For token generation, llama.cpp's built-in MTP (multi-token prediction) speculative decoding helps a lot on this APU:
+a small helper predicts the next tokens and the big model checks them in one pass, so memory is read less often per token.
+
+Measured on 19 Dec 2026 with the patched build, `-c 12288`, temperature 0, one run each, on three real German documents
+(1-page invoice, 4-page official letter, 4-page contract; about 700, 3900 and 4600 prompt tokens). Token generation in t/s,
+in brackets total time including the prompt:
+
+| Model | Task | Invoice | Letter | Contract |
+|---|---|---:|---:|---:|
+| gemma-4-12b-it QAT q4_0 | JSON metadata | 5.3 → **11.0** (61 → 34 s) | 5.2 → **9.6** (97 → 77 s) | 5.2 → **9.0** (104 → 87 s) |
+| | summary | 5.4 → **9.4** (39 → 27 s) | 5.2 → **7.8** (88 → 77 s) | 5.2 → **8.2** (105 → 91 s) |
+| gemma-4-E4B-it QAT q4_0 | JSON metadata | 13.6 → **26.1** (25 → 14 s) | 13.2 → **26.6** (49 → 30 s) | 12.9 → **21.5** (29 → 23 s) |
+| | summary | 13.8 → **22.9** (16 → 11 s) | 13.4 → **19.0** (24 → 20 s) | 13.3 → **17.1** (26 → 23 s) |
+| | transcribe page image | 13.8 → **23.8** (56 → 36 s) | – | – |
+| Qwen3.5-9B Q4_K_M | JSON metadata | 7.9 → **11.8** (39 → 29 s) | 7.7 → **10.0** (55 → 53 s) | 7.7 → **10.3** (68 → 65 s) |
+| | summary | 8.0 → **10.9** (32 → 26 s) | 7.8 → **10.6** (59 → 56 s) | 7.8 → **10.4** (65 → 63 s) |
+| | transcribe page image | 8.0 → **13.3** (108 → 74 s) | – | – |
+
+19 of 20 answers were identical to the run without speculation; one E4B summary was worded differently. One E4B JSON answer hit the
+500-token limit in both runs. Predictable text (JSON,
+transcription) gains most, free text least. Qwen reads the prompt about 7 % slower with MTP (3 % for the page image), so long prompts with short
+answers gain little there.
+
+Best settings here (`--spec-draft-p-min` stops drafting when the helper is unsure):
+
+| Model | Helper | Options (plus `--spec-type draft-mtp`) |
+|---|---|---|
+| Gemma 4 12B | [google/gemma-4-12B-it-qat-q4_0-unquantized-assistant](https://huggingface.co/google/gemma-4-12B-it-qat-q4_0-unquantized-assistant), q4_0, 323 MB | `-md helper.gguf -ngld 99 --spec-draft-n-max 4 --spec-draft-p-min 0.75` |
+| Gemma 4 E4B | [google/gemma-4-E4B-it-qat-q4_0-unquantized-assistant](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-unquantized-assistant), q8_0, 99 MB | same |
+| Qwen3.5 9B | built into [unsloth/Qwen3.5-9B-MTP-GGUF](https://huggingface.co/unsloth/Qwen3.5-9B-MTP-GGUF) | `--spec-draft-n-max 2` |
+
+The Gemma helpers were converted with `convert_hf_to_gguf.py --outtype bf16` and then `llama-quantize`. With transformers 4.57.6
+the conversion failed until the empty `extra_special_tokens` list was removed from `tokenizer_config.json`.
 
 ## Use
 

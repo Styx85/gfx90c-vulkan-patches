@@ -1,51 +1,47 @@
-From 26bea014ff20c07abfbb2bc5ebe46330687cc57b Mon Sep 17 00:00:00 2001
+From eecbe45bf345e2b65620eaa556bc4a84cd8ef8ec Mon Sep 17 00:00:00 2001
 From: Christoph Berliner <32103696+Styx85@users.noreply.github.com>
-Date: Sat, 19 Dec 2026 15:57:51 +0100
-Subject: [PATCH] vulkan: use 32-row FA blocks on GCN APUs for head size 256
+Date: Tue, 22 Dec 2026 21:52:34 +0100
+Subject: [PATCH 3/3] vulkan: use 32-row FA blocks on GCN APUs for head size
+ 256
 
 More rows per block mean K and V are read from memory less often. For
 head size 256 the 32-row shader uses all 256 VGPRs without spilling
 (Mesa RADV); head sizes 320, 384 and 512 spill and get slower.
 
-gfx90c, RADV, FA op (hsk 256, 8 KV heads, GQA 2, nb 512, f16 KV),
-8 / 16 / 32 rows: kv 4096 57.1 / 55.8 / 45.4 ms, kv 8192
-144.1 / 118.8 / 89.2 ms. Qwen3.5-9B Q4_K_M pp512 at depth 16384:
-78.1 -> 84.4 t/s (compared with 8 rows).
+Only for prefill batches of more than 128 rows: the GQA grouping and
+the query folding probe the tuning with small n_rows and use block_rows
+as their limit.
 
-Only for more than 32 rows: ggml_vk_flash_attn probes the tuning with
-N=32 to limit GQA grouping, and a larger answer there would group more
-heads than the block rows used afterwards (wrong results).
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  ggml/src/ggml-vulkan/ggml-vulkan.cpp | 7 ++++++-
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index 017c7cb..dba9b19 100644
+index 58d3a7c..b9285f5 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -1252,6 +1252,11 @@ static vk_fa_tuning_params get_fa_tuning_params_scalar(const vk_device& device,
+@@ -1366,6 +1366,11 @@ static vk_fa_tuning_params get_fa_tuning_params_scalar(const vk_device& device,
              result.block_rows = n_rows == 2 ? 2 : ((n_rows <= 4 || reduce_block_rows) ? 4 : 8);
          } else {
              result.block_rows = n_rows <= 4 ? 4 : ((n_rows <= 8 || reduce_block_rows) ? 8 : 16);
 +            // GCN APUs, head size 256: 32 rows re-read K/V less often and still fit into the 256 VGPRs (320 and up spill).
-+            // n_rows > 32, not >= 32: the GQA grouping probes with N=32 and takes block_rows as its limit, which must not grow here.
-+            if (gcn_apu && hsk == 256 && hsv == 256 && n_rows > 32 && n_kv >= 1024) {
++            // Only for prefill batches: the GQA grouping and the query folding probe with small n_rows and use block_rows as their limit.
++            if (gcn_apu && hsk == 256 && hsv == 256 && n_rows > 128 && n_kv >= 1024) {
 +                result.block_rows = 32;
 +            }
-         }
+             if (device->vendor_id == VK_VENDOR_ID_INTEL) {
+                 // One row per thread avoids register spills on Arc A770.
+                 result.row_split = result.block_rows;
+@@ -1416,7 +1421,7 @@ static vk_fa_tuning_params get_fa_tuning_params_scalar(const vk_device& device,
+         result.q_in_regs = true;
+     }
  
-         result.block_cols = (D & 8) ? 64 : 32;
-@@ -1263,7 +1268,7 @@ static vk_fa_tuning_params get_fa_tuning_params_scalar(const vk_device& device,
- 
-     result.shmem_staging = (device->vendor_id == VK_VENDOR_ID_NVIDIA && hsk < 256 && hsv < 256) ? 1 : 0;
- 
--    if (!reduce_block_rows && result.block_rows > 1 && !ggml_vk_flash_attn_scalar_shmem_support(device, result, hsk, hsv, f32acc, k_type, v_type)) {
-+    if ((!reduce_block_rows || result.block_rows == 32) && result.block_rows > 1 && !ggml_vk_flash_attn_scalar_shmem_support(device, result, hsk, hsv, f32acc, k_type, v_type)) {
+-    if ((!reduce_block_rows || result.q_in_regs) && result.block_rows > 1 && !ggml_vk_flash_attn_scalar_shmem_support(device, result, hsk, hsv, f32acc, k_type, v_type)) {
++    if ((!reduce_block_rows || result.q_in_regs || result.block_rows == 32) && result.block_rows > 1 && !ggml_vk_flash_attn_scalar_shmem_support(device, result, hsk, hsv, f32acc, k_type, v_type)) {
          result.block_rows /= 2;
      }
  
 -- 
-2.47.3
+2.98.0
 

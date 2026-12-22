@@ -1,11 +1,14 @@
 # llama.cpp Vulkan patches for GCN APUs (gfx90c / Vega iGPU)
 
-Four small patches for `ggml-vulkan` that speed up prompt processing on AMD GCN APUs
+Three small patches for `ggml-vulkan` that speed up prompt processing on AMD GCN APUs
 (tested: Ryzen 5 5600G, Vega 7 iGPU, gfx90c, Mesa RADV). Token generation speed stays the same; for that, see
 [speculative decoding](#speculative-decoding-faster-token-generation-no-patch-needed), which made it 1.3 to 2 times as fast here.
 
-They only take effect on **AMD GCN + UMA (integrated GPU)** with an open-source driver (tested with RADV only). On any
-other GPU the code path is unchanged.
+They only take effect on **AMD GCN + UMA (integrated GPU)** with an open-source driver (`0002`: RADV only; everything was
+tested with RADV only). On any other GPU the code path is unchanged.
+
+> **Update 22 Dec 2026:** ported to llama.cpp `b13630`. The former `0002` and `0004` are now one patch, and `0005` only
+> applies to prefill batches of more than 128 rows. The older set for `b12542` is kept in `patches/b12542/`.
 
 > **Update 19 Dec 2026:** the first version of `0001` made models with attention head size 512 (Gemma 4) *slower* at long
 > context. Please use the current patches. Found by [Alain-L](https://github.com/Alain-L) in
@@ -20,33 +23,51 @@ other GPU the code path is unchanged.
 
 | File | Change |
 |---|---|
-| `0001` | Flash attention prefill: keep small row blocks on GCN APUs also for long KV (upstream doubles them at n_kv ≥ 1024), only for head sizes up to 128 and for 256 |
-| `0002` | Dequantizing matmul: 64×128 tile computed by two waves as the *large* tile, used for batches > 64 tokens |
-| `0004` | Same large tile for f32/f16/bf16 matmuls (no effect on quantized models) |
-| `0005` | Flash attention prefill: 32-row blocks for head size 256, batches > 32 tokens, n_kv ≥ 1024 |
+| `0001` | Flash attention prefill: keep small row blocks on GCN APUs also for long KV (upstream doubles them at n_kv ≥ 1024), only for head sizes up to 128, and for 256 below 3072 KV |
+| `0002` | Matmul (quantized and f32/f16/bf16): 64×128 tile computed by two waves as the *large* tile, used for batches > 64 tokens. Only without integer dot product, which gfx90c lacks |
+| `0005` | Flash attention prefill: 32-row blocks for head size 256, batches > 128 tokens, n_kv ≥ 1024 |
 
-There is no `0003`: that variant (one wave per FA workgroup for head size ≥ 256) was dropped because it made Gemma 4 prefill much slower at long context.
+`0003` (one wave per FA workgroup for head size ≥ 256) was dropped because it made Gemma 4 prefill much slower at long
+context. `0004` is now part of `0002`.
+
+**Is this still needed?** Yes, on this GPU. llama.cpp got its own GCN matmul changes in December
+([#33784](https://github.com/ggml-org/llama.cpp/pull/33784), [#34197](https://github.com/ggml-org/llama.cpp/pull/34197)),
+but unpatched `b13630` is still clearly slower here for the q4_0 and Q4_K_M models below.
 
 ## Results (gfx90c, RADV / Mesa 26.1.6, `llama-bench -ngl 99 -fa 1 -ub 512 -p 512 -n 64`, t/s)
 
-Measured on 19 Dec 2026, llama.cpp 41d8297, mean of two interleaved rounds.
+Measured on 22 Dec 2026, llama.cpp b13630, interleaved rounds: median of three at context 0, mean of two at 8192, one at 16384.
 
 **Prompt processing (pp512)**
 
-| Model | Context | unpatched | first version (0001 without limit) | **current patches** |
-|---|---:|---:|---:|---:|
-| gemma-4-12b-it QAT q4_0 | 0 | 62.6 | 83.3 (+33 %) | **83.2 (+33 %)** |
-| | 8192 | 52.1 | 47.0 (−10 %) | **65.9 (+27 %)** |
-| | 16384 | 46.6 | 27.4 (−41 %) | **57.7 (+24 %)** |
-| Qwen3.5-9B Q4_K_M | 0 | 90.3 | 114.0 (+26 %) | **115.8 (+28 %)** |
-| | 8192 | 76.8 | 96.3 (+25 %) | **97.2 (+27 %)** |
-| | 16384 | 66.1 | 77.9 (+18 %) | **84.2 (+27 %)** |
+| Model | Context | unpatched | **patched** |
+|---|---:|---:|---:|
+| gemma-4-12b-it QAT q4_0 | 0 | 62.8 | **83.3 (+33 %)** |
+| | 8192 | 52.1 | **65.9 (+27 %)** |
+| | 16384 | 46.8 | **57.7 (+23 %)** |
+| gemma-4-E4B-it QAT q4_0 | 0 | 274 | **352 (+29 %)** |
+| | 8192 | 231 | **284 (+23 %)** |
+| | 16384 | 204 | **245 (+20 %)** |
+| Qwen3.5-9B Q4_K_M | 0 | 96.0 | **116.0 (+21 %)** |
+| | 8192 | 81.0 | **97.5 (+20 %)** |
+| | 16384 | 69.5 | **84.9 (+22 %)** |
 
-**Token generation (tg64)** is the same as unpatched within 1 % (Gemma 5.6 / 5.2 / 5.0, Qwen 8.0 / 7.5 / 7.0 at the three
-depths). The first version of `0001` also slowed this down on Gemma, by 5 % at 8192 and 11 % at 16384.
+**Token generation (tg64)** is the same as unpatched within 1 % (Gemma 12B 5.6 / 5.1 / 5.0, E4B 14.4 / 13.1 / 12.1,
+Qwen 8.3 / 7.8 / 7.3 at the three depths).
 
-Most of the gain comes from `0002`. `0005` adds about 8 % on Qwen at 16384 and makes no real difference on Gemma 4.
-Qwen results vary by a few percent between runs.
+Correctness on b13630: `test-backend-ops` FLASH_ATTN_EXT 6361/6361, MUL_MAT 3193/3193, MUL_MAT_ID 1780/1780.
+
+The older numbers below were measured on 19 Dec 2026 with llama.cpp 41d8297 and the older patch set. They were not repeated on b13630.
+
+**Which numbers apply to which version**
+
+| llama.cpp | Patch set | pp512 gain | Measured |
+|---|---|---|---|
+| `b13630` (22 Dec 2026) | `patches/` | +20 to +33 % | 22 Dec 2026, Mesa 26.1.6, three models |
+| `41d8297` (19 Nov) up to `aa631e031` (30 Nov 2026) | `patches/b12542/` | +17 to +33 % | 19 Dec 2026 on `41d8297`, Mesa 26.1.6, five models |
+
+The "+27 to +62 %" stated here earlier came from the first patch version on `41d8297` with the older Mesa 25.0.7 and one model
+(Gemma 4 12B, context 0 and 4096). It no longer applies.
 
 ### Which block size for which head size
 
@@ -67,11 +88,11 @@ More rows mean K and V are read from memory less often, but a shader can use at 
 the jump there. This depends on the Mesa version, so a driver update may move the limit. For head sizes up to 64 the shader
 works differently, and 4 rows were the best choice in most cases.
 
-### Small models
+### Small models (41d8297)
 
-Same setup, Q4_K_M, mean of three interleaved rounds. pp512 in t/s:
+Same setup, Q4_K_M, mean of three interleaved rounds. pp512 in t/s ("first version" = `0001` without the head size limit):
 
-| Model (head size) | Context | unpatched | first version | **current patches** | tg64 unpatched → current |
+| Model (head size) | Context | unpatched | first version | **`b12542` set** | tg64 unpatched → `b12542` set |
 |---|---:|---:|---:|---:|---:|
 | Qwen3-0.6B (128) | 0 | 1137 | 1332 (+17 %) | **1330 (+17 %)** | 101 → 101 |
 | | 4096 | 322 | 418 (+30 %) | **425 (+32 %)** | 41 → 41 |
@@ -85,13 +106,11 @@ Same setup, Q4_K_M, mean of three interleaved rounds. pp512 in t/s:
 
 On gemma-3-1b, 32 rows are about 2 % slower than 8 rows at 4096 and 2 % faster at 16384.
 
-### Matmul op and correctness
+### Matmul op (41d8297)
 
 `test-backend-ops perf`, MUL_MAT m=4096 n=512 k=14336, TFLOPS, unpatched → patched: q4_0 1.43 → 1.97, q4_K 1.39 → 1.86,
 q6_K 1.26 → 1.65, f16 1.24 → 1.54. A few very small formats do not gain: iq2_s is about 1 % slower, iq2_xs, iq1_s and iq1_m
 about 4–5 % slower.
-
-Correctness: `test-backend-ops` FLASH_ATTN_EXT 5693/5693, MUL_MAT 2604/2604.
 
 Token generation is memory-bandwidth bound on this APU (~45 GB/s), so the patches don't speed it up.
 
@@ -100,7 +119,7 @@ Token generation is memory-bandwidth bound on this APU (~45 GB/s), so the patche
 The patches speed up the prompt only. For token generation, llama.cpp's built-in MTP (multi-token prediction) speculative decoding helps a lot on this APU:
 a small helper predicts the next tokens and the big model checks them in one pass, so memory is read less often per token.
 
-Measured on 19 Dec 2026 with the patched build, `-c 12288`, temperature 0, one run each, on three real German documents
+Measured on 19 Dec 2026 with 41d8297 and the older patch set, `-c 12288`, temperature 0, one run each, on three real German documents
 (1-page invoice, 4-page official letter, 4-page contract; about 700, 3900 and 4600 prompt tokens). Token generation in t/s,
 in brackets total time including the prompt:
 
@@ -133,15 +152,18 @@ the conversion failed until the empty `extra_special_tokens` list was removed fr
 
 ## Use
 
-Base: llama.cpp `41d8297` (19 Nov 2026); they also apply to tag `b12542`. Apply one after another (0004 builds on 0002, 0005 on 0001):
+Base: llama.cpp tag `b13630` (22 Dec 2026). Apply one after another (0005 builds on 0001):
 
 ```bash
 git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
-git checkout b12542
-for p in /path/to/patches/000{1,2,4,5}-*.patch; do git apply "$p"; done
+git checkout b13630
+for p in /path/to/patches/000*.patch; do git apply "$p"; done
 cmake -B build -DGGML_VULKAN=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j --target llama-server llama-bench
 ```
+
+For versions between `41d8297` (19 Nov) and `aa631e031` (30 Nov 2026), e.g. tag `b12542`, use the four patches in
+`patches/b12542/`. Commits between that and `b13630` were not tested with either set.
 
 When comparing builds, run each from its own build directory (or set `LD_LIBRARY_PATH`): copied binaries keep an
 absolute RUNPATH to the original build folder and silently load the wrong `libggml-vulkan.so`.

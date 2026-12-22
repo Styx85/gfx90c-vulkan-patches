@@ -1,0 +1,65 @@
+From 07a87f4664bf86a14b4fc169ba9591c014501718 Mon Sep 17 00:00:00 2001
+From: Christoph Berliner <32103696+Styx85@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:52:34 +0100
+Subject: [PATCH 2/3] vulkan: large 64x128 two-wave matmul tile on GCN APUs
+
+On a GCN APU (gfx90c, 7 CUs, RADV, no integer dot product) a 128-thread
+workgroup computing a 64x128 tile with two waves of 32x128 is faster
+than the GCN medium tile. Use it as the large tile of the dequantizing
+and the float matmuls for all types. It is only selected for n > 64,
+smaller batches keep the medium tile. The integer dot path and
+discrete GPUs are unchanged.
+
+llama-bench pp512 at depth 0, together with the flash attention
+patches: gemma-4-12b q4_0 63 -> 83 t/s, Qwen3.5-9B Q4_K_M 96 -> 116 t/s.
+tg unchanged.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 7b2af56..58d3a7c 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -2244,11 +2244,20 @@ static bool ggml_vk_fa_scalar_uses_mmq(const vk_device& device, ggml_type k_type
+             k_type == GGML_TYPE_Q8_0);
+ }
+ 
++// GCN APUs with RADV and without integer dot product (tested: gfx90c) use their own large matmul tile, see ggml_vk_load_shaders.
++static bool ggml_vk_gcn_apu_large_tile(const vk_device& device) {
++    return device->architecture == AMD_GCN && device->uma && device->driver_id == vk::DriverId::eMesaRadv &&
++           device->subgroup_size == 64 && !device->coopmat_support && !device->integer_dot_product;
++}
++
+ static bool ggml_vk_amd_large_tile_supported(const vk_device& device, ggml_type type = GGML_TYPE_COUNT, bool is_int = false) {
+     if (device->architecture == AMD_GCN) {
+         if (device->driver_id != vk::DriverId::eMesaRadv) {
+             return false;
+         }
++        if (!is_int && ggml_vk_gcn_apu_large_tile(device)) {
++            return true;
++        }
+         // Select types by net prefill gain on RADV/Vega 20.
+         switch (type) {
+             case GGML_TYPE_IQ2_S:
+@@ -2622,6 +2631,15 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+         m_align =  64;
+         s_align =  32;
+ 
++        if (ggml_vk_gcn_apu_large_tile(device)) {
++            // 64x128 tile computed by two waves of 32x128. It is selected for n > 64, smaller batches keep the medium tile.
++            l_warptile      = { 128, 64, 128, 16, 32, 128, 2, 4, 2, 1, 64 };
++            l_warptile_mmq  = { 128, 64, 128, 32, 32, 128, 2, 4, 2, 1, 64 };
++            l_wg_denoms     = { 64, 128, 1 };
++            l_mmq_wg_denoms = { 64, 128, 1 };
++            l_align         = 64;
++        }
++
+         if (device->vendor_id == VK_VENDOR_ID_INTEL && device->coopmat_support) {
+             // Xe1/Xe2/Xe3 with coopmat enabled - warptile performance tuning
+             l_warptile = { 512, 128, 128, 16, mm_warp_8, 32, 2, tm_l, tn_l, tk_l, mm_warp_8 };
+-- 
+2.98.0
+

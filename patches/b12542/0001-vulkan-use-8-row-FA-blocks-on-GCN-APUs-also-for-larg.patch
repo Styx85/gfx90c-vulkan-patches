@@ -1,0 +1,42 @@
+From 4383d085d7cc78b38f51f7ca27f0dd36b7e58a34 Mon Sep 17 00:00:00 2001
+From: Christoph Berliner <32103696+Styx85@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 15:57:51 +0100
+Subject: [PATCH] vulkan: use 8-row FA blocks on GCN APUs also for large KV
+
+The scalar flash attention path switches to more rows per block once
+n_kv >= 1024 (8 -> 16, or 4 -> 8 for head sizes up to 64). On a GCN APU
+(gfx90c, 7 CUs, RADV) this is slower for head sizes up to 128, and for
+256 up to about 3k KV. Keep the reduced block rows there for AMD GCN
+with UMA.
+
+Head size 192 and sizes above 256 keep the upstream rows: with 8 rows,
+models with head size 512 (Gemma 4 global layers) get slower as the
+context grows. Found by Alain-L, see
+https://github.com/Styx85/gfx90c-vulkan-patches/issues/1
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 3674579..f7c5ae5 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -1236,7 +1236,12 @@ static vk_fa_tuning_params get_fa_tuning_params_scalar(const vk_device& device,
+ 
+     const uint32_t D = hsk | hsv;
+ 
+-    const bool reduce_block_rows = D & 8 || n_kv < 1024 || device->vendor_id == VK_VENDOR_ID_INTEL;
++    // GCN APUs (tested: gfx90c): 8-row blocks stay faster at large KV for head sizes up to 128, and for 256 up
++    // to about 3k KV. 192 and everything above 256 need 16 rows.
++    const bool gcn_apu = device->vendor_id == VK_VENDOR_ID_AMD && device->architecture == AMD_GCN && device->uma &&
++                         device->driver_id != vk::DriverId::eAmdProprietary;
++    const bool gcn_apu_8_rows = gcn_apu && (std::max(hsk, hsv) <= 128 || (hsk == 256 && hsv == 256));
++    const bool reduce_block_rows = D & 8 || n_kv < 1024 || device->vendor_id == VK_VENDOR_ID_INTEL || gcn_apu_8_rows;
+ 
+     if (n_rows == 1) {
+         result.block_rows = 1;
+-- 
+2.47.3
+

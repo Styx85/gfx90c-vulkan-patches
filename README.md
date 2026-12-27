@@ -1,7 +1,8 @@
 # llama.cpp Vulkan patches for GCN APUs (gfx90c / Vega iGPU)
 
 Three small patches for `ggml-vulkan` that speed up prompt processing on AMD GCN APUs
-(tested: Ryzen 5 5600G, Vega 7 iGPU, gfx90c, Mesa RADV). Token generation speed stays the same; for that, see
+(tested: Ryzen 5 5600G with Vega 7 and Ryzen 7 5700G with Vega 8, both gfx90c, Mesa RADV). On b13630 the gain is
+20 to 33 % on the 5600G and 3 to 11 % on the [5700G](#results-on-a-ryzen-7-5700g). Token generation speed stays the same; for that, see
 [speculative decoding](#speculative-decoding-faster-token-generation-no-patch-needed), which made it 1.3 to 2 times as fast here.
 
 They only take effect on **AMD GCN + UMA (integrated GPU)** with an open-source driver (`0002`: RADV only; everything was
@@ -16,7 +17,7 @@ tested with RADV only). On any other GPU the code path is unchanged.
 
 > **How this was made:** these patches are the result of an AI-assisted trial-and-error tuning session
 > (Claude Code agents measuring on real hardware). Every change was benchmarked and checked with
-> `test-backend-ops`, but only on one device. They are shared as-is in case they help others with the same hardware.
+> `test-backend-ops` on one device; Alain-L tested them on a second one. They are shared as-is in case they help others with the same hardware.
 > Not submitted upstream.
 
 ## Patches
@@ -34,7 +35,7 @@ context. `0004` is now part of `0002`.
 ([#33784](https://github.com/ggml-org/llama.cpp/pull/33784), [#34197](https://github.com/ggml-org/llama.cpp/pull/34197)),
 but unpatched `b13630` is still clearly slower here for the q4_0 and Q4_K_M models below.
 
-## Results (gfx90c, RADV / Mesa 26.1.6, `llama-bench -ngl 99 -fa 1 -ub 512 -p 512 -n 64`, t/s)
+## Results (Ryzen 5 5600G, RADV / Mesa 26.1.6, `llama-bench -ngl 99 -fa 1 -ub 512 -p 512 -n 64`, t/s)
 
 Measured on 22 Dec 2026, llama.cpp b13630, interleaved rounds: median of three at context 0, mean of two at 8192, one at 16384.
 
@@ -57,14 +58,36 @@ Qwen 8.3 / 7.8 / 7.3 at the three depths).
 
 Correctness on b13630: `test-backend-ops` FLASH_ATTN_EXT 6361/6361, MUL_MAT 3193/3193, MUL_MAT_ID 1780/1780.
 
+### Results on a Ryzen 7 5700G
+
+Measured by [Alain-L](https://github.com/Alain-L) (Vega 8, Mesa 26.2.4) on b13630 with the same `llama-bench` settings, mean of two
+runs, see [issue 1](https://github.com/Styx85/gfx90c-vulkan-patches/issues/1). pp512 in t/s:
+
+| Model | Context | unpatched | 0001 + 0002 | **all three** |
+|---|---:|---:|---:|---:|
+| Qwen3.5-9B Q4_K_M | 0 | 114.7 | 126.8 (+10.5 %) | **125.1 (+9.0 %)** |
+| | 8192 | 90.6 | 99.2 (+9.5 %) | **100.6 (+11.1 %)** |
+| | 16384 | 74.0 | 78.6 (+6.3 %) | **81.1 (+9.6 %)** |
+| Qwen4-35B-A3B (custom mixed quant, 20.7 GB) | 0 | 139.7 | 143.7 (+2.9 %) | **145.3 (+4.0 %)** |
+| | 8192 | 114.6 | 118.1 (+3.0 %) | **117.5 (+2.5 %)** |
+| | 16384 | 108.6 | 112.9 (+4.0 %) | **112.7 (+3.9 %)** |
+| Gemma 4 26B-A4B UD-Q4_K_XL | 16384 | 97.6 | 102.5 (+5.0 %) | **101.7 (+4.1 %)** |
+
+The unpatched Qwen3.5 values at 8192 and 16384 are single runs. Token generation is unchanged within 1 %, and `test-backend-ops`
+passes there too (FLASH_ATTN_EXT 6361/6361, MUL_MAT 3193/3193). The gain is smaller than on the 5600G; the reason is not known.
+`0005` helps there only with Qwen3.5 at long context.
+
+### Older measurements (5600G)
+
 The older numbers below were measured on 19 Dec 2026 with llama.cpp 41d8297 and the older patch set. They were not repeated on b13630.
 
 **Which numbers apply to which version**
 
 | llama.cpp | Patch set | pp512 gain | Measured |
 |---|---|---|---|
-| `b13630` (22 Dec 2026) | `patches/` | +20 to +33 % | 22 Dec 2026, Mesa 26.1.6, three models |
-| `41d8297` (19 Nov) up to `aa631e031` (30 Nov 2026) | `patches/b12542/` | +17 to +33 % | 19 Dec 2026 on `41d8297`, Mesa 26.1.6, five models |
+| `b13630` (22 Dec 2026) | `patches/` | +20 to +33 % (5600G) | 22 Dec 2026, Mesa 26.1.6, three models |
+| `b13630` (22 Dec 2026) | `patches/` | +3 to +11 % (5700G) | 27 Dec 2026, Mesa 26.2.4, three models, by Alain-L |
+| `41d8297` (19 Nov) up to `aa631e031` (30 Nov 2026) | `patches/b12542/` | +17 to +33 % (5600G) | 19 Dec 2026 on `41d8297`, Mesa 26.1.6, five models |
 
 The "+27 to +62 %" stated here earlier came from the first patch version on `41d8297` with the older Mesa 25.0.7 and one model
 (Gemma 4 12B, context 0 and 4096). It no longer applies.
@@ -168,9 +191,7 @@ For versions between `41d8297` (19 Nov) and `aa631e031` (30 Nov 2026), e.g. tag 
 When comparing builds, run each from its own build directory (or set `LD_LIBRARY_PATH`): copied binaries keep an
 absolute RUNPATH to the original build folder and silently load the wrong `libggml-vulkan.so`.
 
-Alain-L tested the first version and a limited `0001` (head sizes up to 256) on a Ryzen 7 5700G (Vega 8) with Gemma 4 26B-A4B, see
-[issue 1](https://github.com/Styx85/gfx90c-vulkan-patches/issues/1). The current `0001` and `0005` have only been tested on the
-5600G, and not with the 26B model. Other GCN APUs (e.g. Raven/Picasso) will probably behave similarly but are untested.
+The current patches were tested on a Ryzen 5 5600G and, by Alain-L, on a Ryzen 7 5700G. Other GCN APUs (e.g. Raven/Picasso) will probably behave similarly but are untested.
 Feedback with numbers from other devices is welcome via issues.
 
 ## License

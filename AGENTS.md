@@ -2,7 +2,7 @@
 
 Three small **llama.cpp `ggml-vulkan` patches** that speed up prompt processing on **AMD GCN APUs** (Vega iGPU,
 **gfx90c** – Renoir/Cezanne/Lucienne, Ryzen 4000/5000G; likely also Raven/Picasso) with **Mesa RADV**: +20 % to +33 %
-pp512 on three tested models up to 16k context, token generation unchanged. Benchmarks and usage in `README.md`.
+pp512 on a Ryzen 5 5600G and +3 % to +11 % on a Ryzen 7 5700G (three models each, up to 16k context), token generation unchanged. Benchmarks and usage in `README.md`.
 
 Keywords: llama.cpp, ggml, ggml-vulkan, Vulkan, RADV, Mesa, AMD GCN, Vega iGPU, gfx90c, APU, UMA, Ryzen 5600G,
 flash attention, matmul tile, prompt processing, llama-bench, test-backend-ops.
@@ -30,7 +30,8 @@ All only take effect for `AMD GCN && UMA` with an open-source driver (0002: RADV
 - Test models with different head sizes (Gemma 4: 256 and 512) and long context, not only depth 0.
 - Benchmark each build from its own build directory – copied binaries keep the RUNPATH of their build folder and load
   the wrong `libggml-vulkan.so`.
-- Measured on **one machine** (Ryzen 5 5600G, Vega 7, DDR4-3200, Mesa 26.1.6). For other Vulkan
+- Measured on **two machines**: Ryzen 5 5600G (Vega 7, DDR4-3200, Mesa 26.1.6) and, by Alain-L, Ryzen 7 5700G (Vega 8, Mesa 26.2.4).
+  Why the gain is smaller on the 5700G is not known. For other Vulkan
   compute software on this GPU use Mesa ≥ 26.3.2 (older versions have bugs that can silently compute wrong values, see
   https://github.com/Styx85/gfx90c-rocm); llama.cpp output was not affected in our tests.
 - **llama.cpp does not accept AI-written pull requests, issues or comments.** These patches were made with an AI coding
